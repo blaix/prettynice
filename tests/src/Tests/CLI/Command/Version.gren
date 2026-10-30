@@ -1,0 +1,33 @@
+module Tests.CLI.Command.Version exposing (tests)
+
+{-| End-to-end tests of `prettynice version`
+-}
+
+import ChildProcess
+import Expect
+import Test.Runner.Effectful as Effectful exposing (await, describe, test)
+import Tests.Helpers as Helpers
+
+
+tests : ChildProcess.Permission -> Effectful.Test
+tests procPerm =
+    let
+        runCli =
+            Helpers.runCli procPerm
+
+        version : String
+        version =
+            "4.0.0"
+    in
+    describe "version command" <|
+        Array.map
+            (\arg ->
+                await ("run with " ++ arg) (runCli [ arg ]) <| \result ->
+                    describe ("`prettynice " ++ arg ++ "`")
+                        [ test "prints the version number" <| \_ ->
+                            Expect.equal version (String.trim result.stdout)
+                        , test "exits successfully" <| \_ ->
+                            Expect.equal 0 result.exitCode
+                        ]
+            )
+            [ "-v", "--version", "version" ]

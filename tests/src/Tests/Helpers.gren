@@ -1,0 +1,108 @@
+module Tests.Helpers exposing
+    ( CliResult
+    , expectContains
+    , expectNotContains
+    , runCli
+    , runCliWith
+    )
+
+{-| Helpers for the end-to-end tests, which run the compiled CLI
+(`bin/index.js`) as a subprocess and assert on its exit code, stdout, and
+stderr. `just test` rebuilds the CLI first, so they run against the current
+source.
+-}
+
+import Bytes
+import ChildProcess
+import Dict exposing (Dict)
+import Expect exposing (Expectation)
+import Task exposing (Task)
+
+
+type alias CliResult =
+    { exitCode : Int
+    , stdout : String
+    , stderr : String
+    }
+
+
+runCli : ChildProcess.Permission -> Array String -> Task Never CliResult
+runCli procPerm =
+    runCliWith procPerm Dict.empty
+
+
+{-| Run the CLI with these environment variables added to the current ones.
+-}
+runCliWith :
+    ChildProcess.Permission
+    -> Dict String String
+    -> Array String
+    -> Task Never CliResult
+runCliWith procPerm env args =
+    let
+        vars =
+            ChildProcess.MergeWithEnvironmentVariables env
+    in
+    ChildProcess.run procPerm
+        "node"
+        (Array.pushFirst "../bin/index.js" args)
+        { ChildProcess.defaultRunOptions | environmentVariables = vars }
+        |> Task.map
+            (\ok ->
+                { exitCode = 0
+                , stdout = bytesToString ok.stdout
+                , stderr = bytesToString ok.stderr
+                }
+            )
+        |> Task.onError
+            (\err ->
+                Task.succeed <|
+                    when err is
+                        ChildProcess.ProgramError e ->
+                            { exitCode = e.exitCode
+                            , stdout = bytesToString e.stdout
+                            , stderr = bytesToString e.stderr
+                            }
+
+                        ChildProcess.InitError e ->
+                            { exitCode = -1
+                            , stdout = ""
+                            , stderr = "Failed to start " ++ e.program ++ ": " ++ e.errorCode
+                            }
+            )
+
+
+bytesToString : Bytes.Bytes -> String
+bytesToString bytes =
+    Bytes.toString bytes
+        |> Maybe.withDefault ""
+
+
+expectContains : String -> String -> Expectation
+expectContains substr string =
+    if String.contains substr string then
+        Expect.pass
+
+    else
+        Expect.fail <|
+            String.join "\n"
+                [ "Expected output to contain:"
+                , "    " ++ substr
+                , "but got:"
+                , string
+                ]
+
+
+expectNotContains : String -> String -> Expectation
+expectNotContains substr string =
+    if String.contains substr string then
+        Expect.fail <|
+            String.join "\n"
+                [ "Expected output not to contain:"
+                , "    " ++ substr
+                , "but got:"
+                , string
+                ]
+
+    else
+        Expect.pass

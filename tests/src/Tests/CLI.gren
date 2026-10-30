@@ -1,147 +1,54 @@
 module Tests.CLI exposing (tests)
 
-{-| End-to-end tests that run the compiled CLI (`bin/index.js`) as a subprocess
-and assert on its exit code, stdout, and stderr. `just test` rebuilds the CLI
-first, so these run against the current source.
+{-| End-to-end tests of the CLI as a whole. Each command's tests are in its
+module under Tests.CLI.Command.
 -}
 
-import Bytes
 import ChildProcess
-import Expect exposing (Expectation)
-import Task exposing (Task)
+import Expect
+import FileSystem
+import Node
 import Test.Runner.Effectful as Effectful exposing (await, concat, describe, test)
+import Tests.CLI.Command
+import Tests.CLI.Command.Build
+import Tests.CLI.Command.Init
+import Tests.CLI.Command.Version
+import Tests.Helpers as Helpers
 
 
-type alias CliResult =
-    { exitCode : Int
-    , stdout : String
-    , stderr : String
+tests :
+    { fsPerm : FileSystem.Permission
+    , procPerm : ChildProcess.Permission
+    , platform : Node.Platform
     }
-
-
-tests : ChildProcess.Permission -> Effectful.Test
-tests procPerm =
+    -> Effectful.Test
+tests perms =
     let
-        version : String
-        version =
-            "4.0.0"
-
-        longFileName : String
-        longFileName =
-            "a-file-with-a-name-long-enough-to-push-init-errors-past-80-columns"
-
-        longBadPath : String
-        longBadPath =
-            -- Force an error by treating file as a directory.
-            -- (something like "[...] is a file, not a directory")
-            "fixtures/" ++ longFileName ++ "/x"
-
-        runCli : Array String -> Task Never CliResult
-        runCli args =
-            ChildProcess.run procPerm
-                "node"
-                (Array.pushFirst "../bin/index.js" args)
-                ChildProcess.defaultRunOptions
-                |> Task.map
-                    (\ok ->
-                        { exitCode = 0
-                        , stdout = bytesToString ok.stdout
-                        , stderr = bytesToString ok.stderr
-                        }
-                    )
-                |> Task.onError
-                    (\err ->
-                        Task.succeed <|
-                            when err is
-                                ChildProcess.ProgramError e ->
-                                    { exitCode = e.exitCode
-                                    , stdout = bytesToString e.stdout
-                                    , stderr = bytesToString e.stderr
-                                    }
-
-                                ChildProcess.InitError e ->
-                                    { exitCode = -1
-                                    , stdout = ""
-                                    , stderr = "Failed to start " ++ e.program ++ ": " ++ e.errorCode
-                                    }
-                    )
+        runCli =
+            Helpers.runCli perms.procPerm
     in
-    describe "CLI"
-        [ describe "version command" <|
-            Array.map
-                (\arg ->
-                    await ("run with " ++ arg) (runCli [ arg ]) <| \result ->
-                        describe ("`prettynice " ++ arg ++ "`")
-                            [ test "prints the version number" <| \_ ->
-                                Expect.equal version (String.trim result.stdout)
-                            , test "exits successfully" <| \_ ->
-                                Expect.equal 0 result.exitCode
-                            ]
-                )
-                [ "-v", "--version", "version" ]
+    describe "CLI tests"
+        [ Tests.CLI.Command.tests |> Effectful.wrap
+        , Tests.CLI.Command.Build.tests perms.procPerm
+        , Tests.CLI.Command.Init.tests perms
+        , Tests.CLI.Command.Version.tests perms.procPerm
         , await "run with no command" (runCli []) <| \result ->
             concat
                 [ test "prints usage" <| \_ ->
-                    expectContains "prettynice <command> [options]" result.stdout
+                    result.stdout
+                        |> Helpers.expectContains "prettynice <command> [options]"
                 , test "lists the available commands" <| \_ ->
-                    expectContains "Print the prettynice cli version" result.stdout
+                    result.stdout
+                        |> Helpers.expectContains "Print the prettynice cli version"
                 , test "exits successfully" <| \_ ->
                     Expect.equal 0 result.exitCode
                 ]
         , await "run with an unknown command" (runCli [ "boguscmd" ]) <| \result ->
             concat
                 [ test "falls back to usage" <| \_ ->
-                    expectContains "prettynice <command> [options]" result.stdout
-                , test "exits successfully" <| \_ ->
-                    Expect.equal 0 result.exitCode
-                ]
-        , await "run init without a directory" (runCli [ "init" ]) <| \result ->
-            concat
-                [ test "prints init usage to stderr" <| \_ ->
-                    expectContains "prettynice init <directory>" result.stderr
-                , test "exits with a usage error code" <| \_ ->
-                    Expect.equal 1 result.exitCode
-                ]
-        , await "run init --help" (runCli [ "init", "--help" ]) <| \result ->
-            concat
-                [ test "prints init help" <| \_ ->
-                    expectContains "Initialize a new Prettynice project" result.stdout
-                , test "exits successfully" <| \_ ->
-                    Expect.equal 0 result.exitCode
-                ]
-        , await "run init with a long error" (runCli [ "init", longBadPath ]) <| \result ->
-            concat
-                [ test "prints the whole error" <| \_ ->
-                    expectContains longFileName result.stderr
-                , test "exits with an error code" <| \_ ->
-                    Expect.equal 2 result.exitCode
-                ]
-        , await "run build --help" (runCli [ "build", "--help" ]) <| \result ->
-            concat
-                [ test "prints build help" <| \_ ->
-                    expectContains "Build a Prettynice project" result.stdout
+                    result.stdout
+                        |> Helpers.expectContains "prettynice <command> [options]"
                 , test "exits successfully" <| \_ ->
                     Expect.equal 0 result.exitCode
                 ]
         ]
-
-
-bytesToString : Bytes.Bytes -> String
-bytesToString bytes =
-    Bytes.toString bytes
-        |> Maybe.withDefault ""
-
-
-expectContains : String -> String -> Expectation
-expectContains substr string =
-    if String.contains substr string then
-        Expect.pass
-
-    else
-        Expect.fail <|
-            String.join "\n"
-                [ "Expected output to contain:"
-                , "    " ++ substr
-                , "but got:"
-                , string
-                ]

@@ -1,0 +1,103 @@
+module Tests.CLI.Command.Init exposing (tests)
+
+{-| End-to-end tests of `prettynice init`.
+-}
+
+import ChildProcess
+import Dict exposing (Dict)
+import Expect
+import FileSystem
+import FileSystem.Path as Path exposing (Path)
+import Node
+import Task exposing (Task)
+import Test.Runner.Effectful as Effectful exposing (await, concat, describe, test)
+import Tests.Helpers as Helpers exposing (CliResult)
+
+
+tests :
+    { fsPerm : FileSystem.Permission
+    , procPerm : ChildProcess.Permission
+    , platform : Node.Platform
+    }
+    -> Effectful.Test
+tests { fsPerm, procPerm, platform } =
+    let
+        runCli =
+            Helpers.runCli procPerm
+
+        longFileName : String
+        longFileName =
+            "a-file-with-a-name-long-enough-to-push-init-errors-past-80-columns"
+
+        longBadPath : String
+        longBadPath =
+            -- Force an error by treating file as a directory.
+            -- (something like "[...] is a file, not a directory")
+            "fixtures/" ++ longFileName ++ "/x"
+
+        -- make npm fail right away instead of waiting on the network, which
+        -- the nix sandbox (where the tests run) doesn't have.
+        offlineNpm : Dict String String
+        offlineNpm =
+            Dict.singleton "npm_config_offline" "true"
+
+        makeTempDir : Task FileSystem.Error Path
+        makeTempDir =
+            FileSystem.makeTempDirectory fsPerm "prettynice-init"
+
+        removeDir : Path -> Task FileSystem.Error Path
+        removeDir dir =
+            FileSystem.remove fsPerm { recursive = True } dir
+
+        pathToString : Path -> String
+        pathToString path =
+            when platform is
+                Node.Win32 ->
+                    Path.toWin32String path
+
+                _ ->
+                    Path.toPosixString path
+
+        initWithNpmOffline : Path -> Task Never CliResult
+        initWithNpmOffline dir =
+            Helpers.runCliWith procPerm offlineNpm [ "init", pathToString dir ]
+
+        -- Run init with npm offline in a new temp directory, then remove it.
+        initInTempDir : Task FileSystem.Error CliResult
+        initInTempDir =
+            Task.await makeTempDir <| \dir ->
+            Task.await (Task.mapError never (initWithNpmOffline dir)) <| \result ->
+            Task.await (removeDir dir) <| \_ ->
+                Task.succeed result
+    in
+    describe "init command"
+        [ await "run init without a directory" (runCli [ "init" ]) <| \result ->
+            concat
+                [ test "prints init usage to stderr" <| \_ ->
+                    Helpers.expectContains "prettynice init <directory>" result.stderr
+                , test "exits with a usage error code" <| \_ ->
+                    Expect.equal 1 result.exitCode
+                ]
+        , await "run init --help" (runCli [ "init", "--help" ]) <| \result ->
+            concat
+                [ test "prints init help" <| \_ ->
+                    result.stdout
+                        |> Helpers.expectContains "Initialize a new Prettynice project"
+                , test "exits successfully" <| \_ ->
+                    Expect.equal 0 result.exitCode
+                ]
+        , await "run init with a long error" (runCli [ "init", longBadPath ]) <| \result ->
+            concat
+                [ test "prints the whole error" <| \_ ->
+                    Helpers.expectContains longFileName result.stderr
+                , test "exits with an error code" <| \_ ->
+                    Expect.equal 2 result.exitCode
+                ]
+        , await "run init in a temp directory" initInTempDir <| \result ->
+          test "Starts an npm install" <| \_ ->
+            result
+                |> Expect.all
+                    [ .stdout >> Helpers.expectContains "Installing dependencies"
+                    , .stderr >> Helpers.expectNotContains "ENOENT"
+                    ]
+        ]

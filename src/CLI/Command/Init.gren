@@ -3,7 +3,7 @@ module CLI.Command.Init exposing (run)
 import Ansi
 import Bytes
 import CLI.Command as Command
-import ChildProcess exposing (Shell(..), WorkingDirectory(..))
+import ChildProcess exposing (WorkingDirectory(..))
 import Dict exposing (Dict)
 import FileSystem
 import FileSystem.Path as Path exposing (Path)
@@ -79,11 +79,18 @@ initializeProject { fsPerm, dirName, procPerm, env, localPackage } =
                 |> Maybe.withDefault Path.empty
                 |> Path.appendPosixString "templates"
                 |> Path.appendPosixString "init"
+
+        npmInstallConfig =
+            { procPerm = procPerm
+            , platform = env.platform
+            , dirName = dirName
+            , localPackage = localPackage
+            }
     in
     Stream.Log.line env.stdout "🤖 Generating project..."
         |> Task.andThen (\_ -> copyDirectory fsPerm templatePath targetPath)
         |> Task.andThen (\_ -> Stream.Log.line env.stdout "🤖 Installing dependencies...")
-        |> Task.andThen (\_ -> npmInstall procPerm dirName localPackage)
+        |> Task.andThen (\_ -> npmInstall npmInstallConfig)
         |> Task.mapError (\err -> { exitCode = 2, message = viewInitError err })
         |> Task.map (\_ -> viewInitSuccess dirName)
 
@@ -100,12 +107,18 @@ ignores =
     ]
 
 
-npmInstall : ChildProcess.Permission -> String -> Maybe String -> Task Error {}
-npmInstall procPerm dirName localPackage =
+npmInstall :
+    { procPerm : ChildProcess.Permission
+    , platform : Node.Platform
+    , dirName : String
+    , localPackage : Maybe String
+    }
+    -> Task Error {}
+npmInstall { procPerm, platform, dirName, localPackage } =
     let
         runOptions =
             { ChildProcess.defaultRunOptions
-                | shell = NoShell
+                | shell = Command.shellFor platform
                 , workingDirectory = SetWorkingDirectory dirName
             }
 

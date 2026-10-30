@@ -1,0 +1,26 @@
+module Tests.CLI.Command.Build exposing (tests)
+
+{-| End-to-end tests of `prettynice build`.
+-}
+
+import ChildProcess
+import Expect
+import Test.Runner.Effectful as Effectful exposing (await, concat, describe, test)
+import Tests.Helpers as Helpers
+
+
+tests : ChildProcess.Permission -> Effectful.Test
+tests procPerm =
+    let
+        runCli =
+            Helpers.runCli procPerm
+    in
+    describe "build command"
+        [ await "run build --help" (runCli [ "build", "--help" ]) <| \result ->
+            concat
+                [ test "prints build help" <| \_ ->
+                    Helpers.expectContains "Build a Prettynice project" result.stdout
+                , test "exits successfully" <| \_ ->
+                    Expect.equal 0 result.exitCode
+                ]
+        ]

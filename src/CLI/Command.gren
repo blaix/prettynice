@@ -3,12 +3,14 @@ module CLI.Command exposing
     , Error
     , Options
     , failedRunToString
+    , shellFor
     )
 
 import Args
 import Bytes
 import ChildProcess
 import Dict exposing (Dict)
+import Node
 import UI
 
 
@@ -41,3 +43,22 @@ failedRunToString failedRun =
             stderr
                 |> Bytes.toString
                 |> Maybe.withDefault "(failed to decode error message)"
+
+
+{-| What shell do we use to start a program?
+
+Normally we want NoShell, so we can have direct insight into its failures
+for good error messages (e.g. if npm or gren is missing).
+
+But on Windows, programs installed through npm are `.cmd` scripts, which Node
+can only start through a shell. So there we fall back to the default shell, at
+the cost of slightly more confusing errors.
+-}
+shellFor : Node.Platform -> ChildProcess.Shell
+shellFor platform =
+    when platform is
+        Node.Win32 ->
+            ChildProcess.DefaultShell
+
+        _ ->
+            ChildProcess.NoShell

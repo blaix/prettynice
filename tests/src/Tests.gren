@@ -1,20 +1,24 @@
 module Tests exposing (main)
 
 import ChildProcess
+import FileSystem
 import Init
 import Node
 import Test.Runner.Effectful as Effectful
 import Tests.CLI
-import Tests.CLI.Command
 import Tests.Props
 
 
-tests : ChildProcess.Permission -> Effectful.Test
-tests procPerm =
+tests :
+    { fsPerm : FileSystem.Permission
+    , procPerm : ChildProcess.Permission
+    , platform : Node.Platform
+    }
+    -> Effectful.Test
+tests perms =
     Effectful.concat
         [ Tests.Props.tests |> Effectful.wrap
-        , Tests.CLI.Command.tests |> Effectful.wrap
-        , Tests.CLI.tests procPerm
+        , Tests.CLI.tests perms
         ]
 
 
@@ -22,6 +26,13 @@ main : Node.SimpleProgram a
 main =
     Node.defineSimpleProgram <| \env ->
     Effectful.initialize env <| \config ->
+    Init.await FileSystem.initialize <| \fsPerm ->
     Init.await ChildProcess.initialize <| \procPerm ->
-        Effectful.run config (tests procPerm)
+        Effectful.run config
+            (tests
+                { fsPerm = fsPerm
+                , procPerm = procPerm
+                , platform = env.platform
+                }
+            )
             |> Node.endSimpleProgram

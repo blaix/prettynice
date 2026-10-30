@@ -4,11 +4,20 @@ import Bytes
 import CLI.Command as Command
 import ChildProcess
 import Expect
+import Node
 import Test exposing (Test, describe, test)
 
 
 tests : Test
 tests =
+    describe "CLI.Command tests"
+        [ failedRunToStringTests
+        , shellForTests
+        ]
+
+
+failedRunToStringTests : Test
+failedRunToStringTests =
     describe "Command.failedRunToString"
         [ test "says which command couldn't start, and why" <| \_ ->
             ChildProcess.InitError
@@ -26,4 +35,19 @@ tests =
                 }
                 |> Command.failedRunToString
                 |> Expect.equal "something broke"
+        ]
+
+
+shellForTests : Test
+shellForTests =
+    describe "Command.shellFor"
+        [ test "uses default shell on Windows" <| \_ ->
+            Command.shellFor Node.Win32
+                |> Expect.equal ChildProcess.DefaultShell
+        , test "doesn't use a shell on Linux" <| \_ ->
+            Command.shellFor Node.Linux
+                |> Expect.equal ChildProcess.NoShell
+        , test "doesn't use a shell on macOS" <| \_ ->
+            Command.shellFor Node.Darwin
+                |> Expect.equal ChildProcess.NoShell
         ]

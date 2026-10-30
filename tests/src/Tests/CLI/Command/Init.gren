@@ -18,9 +18,10 @@ tests :
     { fsPerm : FileSystem.Permission
     , procPerm : ChildProcess.Permission
     , platform : Node.Platform
+    , nodePath : String
     }
     -> Effectful.Test
-tests { fsPerm, procPerm, platform } =
+tests { fsPerm, procPerm, platform, nodePath } =
     let
         runCli =
             Helpers.runCli procPerm
@@ -60,7 +61,12 @@ tests { fsPerm, procPerm, platform } =
 
         initWithNpmOffline : Path -> Task Never CliResult
         initWithNpmOffline dir =
-            Helpers.runCliWith procPerm offlineNpm [ "init", pathToString dir ]
+            Helpers.runCliWith
+                { procPerm = procPerm
+                , nodePath = nodePath
+                , env = offlineNpm
+                }
+                [ "init", pathToString dir ]
 
         -- Run init with npm offline in a new temp directory, then remove it.
         initInTempDir : Task FileSystem.Error CliResult

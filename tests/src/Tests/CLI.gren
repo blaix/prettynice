@@ -20,18 +20,19 @@ tests :
     { fsPerm : FileSystem.Permission
     , procPerm : ChildProcess.Permission
     , platform : Node.Platform
+    , nodePath : String
     }
     -> Effectful.Test
-tests perms =
+tests config =
     let
         runCli =
-            Helpers.runCli perms.procPerm
+            Helpers.runCli config.procPerm
     in
     describe "CLI tests"
         [ Tests.CLI.Command.tests |> Effectful.wrap
-        , Tests.CLI.Command.Build.tests perms.procPerm
-        , Tests.CLI.Command.Init.tests perms
-        , Tests.CLI.Command.Version.tests perms.procPerm
+        , Tests.CLI.Command.Build.tests config.procPerm
+        , Tests.CLI.Command.Init.tests config
+        , Tests.CLI.Command.Version.tests config.procPerm
         , await "run with no command" (runCli []) <| \result ->
             concat
                 [ test "prints usage" <| \_ ->

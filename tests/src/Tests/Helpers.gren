@@ -28,23 +28,31 @@ type alias CliResult =
 
 runCli : ChildProcess.Permission -> Array String -> Task Never CliResult
 runCli procPerm =
-    runCliWith procPerm Dict.empty
+    runCliWith
+        { procPerm = procPerm
+        , nodePath = "node"
+        , env = Dict.empty
+        }
 
 
-{-| Run the CLI with these environment variables added to the current ones.
+{-| Run the CLI with the Node at `nodePath`, and with `env` added to the current
+environment variables. An absolute `nodePath` lets `env` set a PATH that
+doesn't have node on it.
 -}
 runCliWith :
-    ChildProcess.Permission
-    -> Dict String String
+    { procPerm : ChildProcess.Permission
+    , nodePath : String
+    , env : Dict String String
+    }
     -> Array String
     -> Task Never CliResult
-runCliWith procPerm env args =
+runCliWith { procPerm, nodePath, env } args =
     let
         vars =
             ChildProcess.MergeWithEnvironmentVariables env
     in
     ChildProcess.run procPerm
-        "node"
+        nodePath
         (Array.pushFirst "../bin/index.js" args)
         { ChildProcess.defaultRunOptions | environmentVariables = vars }
         |> Task.map

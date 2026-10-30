@@ -13,12 +13,13 @@ tests :
     { fsPerm : FileSystem.Permission
     , procPerm : ChildProcess.Permission
     , platform : Node.Platform
+    , nodePath : String
     }
     -> Effectful.Test
-tests perms =
+tests config =
     Effectful.concat
         [ Tests.Props.tests |> Effectful.wrap
-        , Tests.CLI.tests perms
+        , Tests.CLI.tests config
         ]
 
 
@@ -33,6 +34,9 @@ main =
                 { fsPerm = fsPerm
                 , procPerm = procPerm
                 , platform = env.platform
+                , nodePath =
+                    Array.first env.args
+                        |> Maybe.withDefault "node"
                 }
             )
             |> Node.endSimpleProgram

@@ -1,21 +1,20 @@
 module Tests.Helpers exposing
     ( CliResult
+    , RunOptions
+    , defaultOptions
     , expectContains
     , expectNotContains
+    , pathToString
     , runCli
     , runCliWith
     )
-
-{-| Helpers for the end-to-end tests, which run the compiled CLI
-(`bin/index.js`) as a subprocess and assert on its exit code, stdout, and
-stderr. `just test` rebuilds the CLI first, so they run against the current
-source.
--}
 
 import Bytes
 import ChildProcess
 import Dict exposing (Dict)
 import Expect exposing (Expectation)
+import FileSystem.Path as Path exposing (Path)
+import Node
 import Task exposing (Task)
 
 
@@ -28,33 +27,38 @@ type alias CliResult =
 
 runCli : ChildProcess.Permission -> Array String -> Task Never CliResult
 runCli procPerm =
-    runCliWith
-        { procPerm = procPerm
-        , nodePath = "node"
-        , env = Dict.empty
-        }
+    runCliWith (defaultOptions procPerm)
 
 
-{-| Run the CLI with the Node at `nodePath`, and with `env` added to the current
-environment variables. An absolute `nodePath` lets `env` set a PATH that
-doesn't have node on it.
--}
-runCliWith :
+type alias RunOptions =
     { procPerm : ChildProcess.Permission
     , nodePath : String
+    , cliPath : String
+    , workingDirectory : ChildProcess.WorkingDirectory
     , env : Dict String String
     }
-    -> Array String
-    -> Task Never CliResult
-runCliWith { procPerm, nodePath, env } args =
+
+
+defaultOptions : ChildProcess.Permission -> RunOptions
+defaultOptions procPerm =
+    { procPerm = procPerm
+    , nodePath = "node"
+    , cliPath = "../bin/index.js"
+    , workingDirectory = ChildProcess.InheritWorkingDirectory
+    , env = Dict.empty
+    }
+
+
+runCliWith : RunOptions -> Array String -> Task Never CliResult
+runCliWith { procPerm, nodePath, cliPath, workingDirectory, env } args =
     let
-        vars =
-            ChildProcess.MergeWithEnvironmentVariables env
+        runOptions =
+            { ChildProcess.defaultRunOptions
+                | workingDirectory = workingDirectory
+                , environmentVariables = ChildProcess.MergeWithEnvironmentVariables env
+            }
     in
-    ChildProcess.run procPerm
-        nodePath
-        (Array.pushFirst "../bin/index.js" args)
-        { ChildProcess.defaultRunOptions | environmentVariables = vars }
+    ChildProcess.run procPerm nodePath (Array.pushFirst cliPath args) runOptions
         |> Task.map
             (\ok ->
                 { exitCode = 0
@@ -114,3 +118,13 @@ expectNotContains substr string =
 
     else
         Expect.pass
+
+
+pathToString : Node.Platform -> Path -> String
+pathToString platform path =
+    when platform is
+        Node.Win32 ->
+            Path.toWin32String path
+
+        _ ->
+            Path.toPosixString path

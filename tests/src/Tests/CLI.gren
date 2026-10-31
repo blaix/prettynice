@@ -30,7 +30,7 @@ tests config =
     in
     describe "CLI tests"
         [ Tests.CLI.Command.tests |> Effectful.wrap
-        , Tests.CLI.Command.Build.tests config.procPerm
+        , Tests.CLI.Command.Build.tests config
         , Tests.CLI.Command.Init.tests config
         , Tests.CLI.Command.Version.tests config.procPerm
         , await "run with no command" (runCli []) <| \result ->

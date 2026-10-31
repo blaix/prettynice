@@ -105,12 +105,27 @@ buildProject { fsPerm, procPerm, env, optimize } =
         |> Task.andThen
             (\components ->
                 Stream.Log.line env.stdout "🌸 Building client components..."
-                    |> Task.andThen (\_ -> buildClientComponents procPerm components optimize)
+                    |> Task.andThen
+                        (\_ ->
+                            buildClientComponents
+                                { procPerm = procPerm
+                                , platform = env.platform
+                                , components = components
+                                , optimize = optimize
+                                }
+                        )
             )
         |> Task.andThen
             (\_ ->
                 Stream.Log.line env.stdout "🌸 Building server..."
-                    |> Task.andThen (\_ -> buildServer procPerm optimize)
+                    |> Task.andThen
+                        (\_ ->
+                            buildServer
+                                { procPerm = procPerm
+                                , platform = env.platform
+                                , optimize = optimize
+                                }
+                        )
             )
         |> Task.mapError (\err -> { exitCode = 1, message = viewBuildError err })
         |> Task.map (\_ -> viewBuildSuccess)
@@ -717,8 +732,14 @@ copyEntriesRecursive fsPerm sourcePath targetPath entries =
 -- BUILD CLIENT COMPONENTS
 
 
-buildClientComponents : ChildProcess.Permission -> Array ComponentFile -> Bool -> Task Error {}
-buildClientComponents procPerm components optimize =
+buildClientComponents :
+    { procPerm : ChildProcess.Permission
+    , platform : Node.Platform
+    , components : Array ComponentFile
+    , optimize : Bool
+    }
+    -> Task Error {}
+buildClientComponents { procPerm, platform, components, optimize } =
     if Array.isEmpty components then
         Task.succeed {}
 
@@ -735,24 +756,29 @@ buildClientComponents procPerm components optimize =
                     []
 
             args =
-                [ "gren", "make" ]
+                [ "make" ]
                     ++ optimizeArgs
                     ++ moduleNames
                     ++ [ "--output=../dist/client/main.js" ]
-
-            runOptions =
-                { ChildProcess.defaultRunOptions | workingDirectory = SetWorkingDirectory "./client" }
         in
-        ChildProcess.run procPerm "npx" args runOptions
-            |> Task.map (\_ -> {})
-            |> Task.mapError ChildProcessError
+        runGren
+            { procPerm = procPerm
+            , platform = platform
+            , directory = "./client"
+            }
+            args
 
 
 -- BUILD SERVER
 
 
-buildServer : ChildProcess.Permission -> Bool -> Task Error {}
-buildServer procPerm optimize =
+buildServer :
+    { procPerm : ChildProcess.Permission
+    , platform : Node.Platform
+    , optimize : Bool
+    }
+    -> Task Error {}
+buildServer { procPerm, platform, optimize } =
     let
         optimizeArgs =
             if optimize then
@@ -762,14 +788,39 @@ buildServer procPerm optimize =
                 []
 
         args =
-            [ "gren", "make" ]
+            [ "make" ]
                 ++ optimizeArgs
                 ++ [ "Main", "--output=../dist/server/main.js" ]
-
-        runOptions =
-            { ChildProcess.defaultRunOptions | workingDirectory = SetWorkingDirectory "./server" }
     in
-    ChildProcess.run procPerm "npx" args runOptions
+    runGren
+        { procPerm = procPerm
+        , platform = platform
+        , directory = "./server"
+        }
+        args
+
+
+{-| Run the first `gren` on the PATH, in the given directory.
+
+Note: Don't run gren through npx or it will download an unrelated package
+called `gren`, not `gren-lang`, if `gren-lang` is not installed.
+-}
+runGren :
+    { procPerm : ChildProcess.Permission
+    , platform : Node.Platform
+    , directory : String
+    }
+    -> Array String
+    -> Task Error {}
+runGren { procPerm, platform, directory } args =
+    let
+        runOptions =
+            { ChildProcess.defaultRunOptions
+                | shell = Command.shellFor platform
+                , workingDirectory = SetWorkingDirectory directory
+            }
+    in
+    ChildProcess.run procPerm "gren" args runOptions
         |> Task.map (\_ -> {})
         |> Task.mapError ChildProcessError
 

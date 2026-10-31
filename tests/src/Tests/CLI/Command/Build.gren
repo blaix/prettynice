@@ -3,17 +3,68 @@ module Tests.CLI.Command.Build exposing (tests)
 {-| End-to-end tests of `prettynice build`.
 -}
 
-import ChildProcess
+import ChildProcess exposing (WorkingDirectory(..))
 import Expect
+import FileSystem
+import FileSystem.Path as Path exposing (Path)
+import Node
+import Task exposing (Task)
 import Test.Runner.Effectful as Effectful exposing (await, concat, describe, test)
-import Tests.Helpers as Helpers
+import Tests.Helpers as Helpers exposing (CliResult)
 
 
-tests : ChildProcess.Permission -> Effectful.Test
-tests procPerm =
+tests :
+    { fsPerm : FileSystem.Permission
+    , procPerm : ChildProcess.Permission
+    , platform : Node.Platform
+    , nodePath : String
+    }
+    -> Effectful.Test
+tests { fsPerm, procPerm, platform } =
     let
         runCli =
             Helpers.runCli procPerm
+
+        pathToString : Path -> String
+        pathToString =
+            Helpers.pathToString platform
+
+        makeTempDir : Task FileSystem.Error Path
+        makeTempDir =
+            FileSystem.makeTempDirectory fsPerm "prettynice-build"
+
+        removeDir : Path -> Task FileSystem.Error Path
+        removeDir dir =
+            FileSystem.remove fsPerm { recursive = True } dir
+
+        -- The CLI by its absolute path, so it can run in another directory.
+        findCli : Task x String
+        findCli =
+            FileSystem.currentWorkingDirectory fsPerm
+                |> Task.map
+                    (Path.appendPosixString "../bin/index.js" >> pathToString)
+
+        buildIn : Path -> String -> Task Never CliResult
+        buildIn dir cliPath =
+            let
+                options =
+                    Helpers.defaultOptions procPerm
+            in
+            Helpers.runCliWith
+                { options
+                    | cliPath = cliPath
+                    , workingDirectory = SetWorkingDirectory (pathToString dir)
+                }
+                [ "build" ]
+
+        -- Run build in a new, empty temp directory, then remove it.
+        buildInEmptyDir : Task FileSystem.Error CliResult
+        buildInEmptyDir =
+            Task.await findCli <| \cliPath ->
+            Task.await makeTempDir <| \dir ->
+            Task.await (Task.mapError never (buildIn dir cliPath)) <| \result ->
+            Task.await (removeDir dir) <| \_ ->
+                Task.succeed result
     in
     describe "build command"
         [ await "run build --help" (runCli [ "build", "--help" ]) <| \result ->
@@ -23,4 +74,11 @@ tests procPerm =
                 , test "exits successfully" <| \_ ->
                     Expect.equal 0 result.exitCode
                 ]
+        , await "run build in an empty directory" buildInEmptyDir <| \result ->
+          test "fails expectedly" <| \_ ->
+            result
+                |> Expect.all
+                    [ .stderr >> Helpers.expectContains "COULDN'T FIND PROJECT"
+                    , .exitCode >> Expect.equal 1
+                    ]
         ]

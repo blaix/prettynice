@@ -45,20 +45,19 @@ tests { fsPerm, procPerm, platform, nodePath } =
             FileSystem.remove fsPerm { recursive = True } dir
 
         pathToString : Path -> String
-        pathToString path =
-            when platform is
-                Node.Win32 ->
-                    Path.toWin32String path
-
-                _ ->
-                    Path.toPosixString path
+        pathToString =
+            Helpers.pathToString platform
 
         initIn : Path -> Dict String String -> Task Never CliResult
         initIn dir env =
+            let
+                options =
+                    Helpers.defaultOptions procPerm
+            in
             Helpers.runCliWith
-                { procPerm = procPerm
-                , nodePath = nodePath
-                , env = env
+                { options
+                    | nodePath = nodePath
+                    , env = env
                 }
                 [ "init", pathToString dir ]
 

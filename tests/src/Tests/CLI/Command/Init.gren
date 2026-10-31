@@ -36,12 +36,6 @@ tests { fsPerm, procPerm, platform, nodePath } =
             -- (something like "[...] is a file, not a directory")
             "fixtures/" ++ longFileName ++ "/x"
 
-        -- make npm fail right away instead of waiting on the network, which
-        -- the nix sandbox (where the tests run) doesn't have.
-        offlineNpm : Dict String String
-        offlineNpm =
-            Dict.singleton "npm_config_offline" "true"
-
         makeTempDir : Task FileSystem.Error Path
         makeTempDir =
             FileSystem.makeTempDirectory fsPerm "prettynice-init"
@@ -59,22 +53,48 @@ tests { fsPerm, procPerm, platform, nodePath } =
                 _ ->
                     Path.toPosixString path
 
-        initWithNpmOffline : Path -> Task Never CliResult
-        initWithNpmOffline dir =
+        initIn : Path -> Dict String String -> Task Never CliResult
+        initIn dir env =
             Helpers.runCliWith
                 { procPerm = procPerm
                 , nodePath = nodePath
-                , env = offlineNpm
+                , env = env
                 }
                 [ "init", pathToString dir ]
 
-        -- Run init with npm offline in a new temp directory, then remove it.
-        initInTempDir : Task FileSystem.Error CliResult
-        initInTempDir =
+        initInTempDir : (Path -> Dict String String) -> Task FileSystem.Error CliResult
+        initInTempDir envFor =
             Task.await makeTempDir <| \dir ->
-            Task.await (Task.mapError never (initWithNpmOffline dir)) <| \result ->
+            Task.await (Task.mapError never (initIn dir (envFor dir))) <| \result ->
             Task.await (removeDir dir) <| \_ ->
                 Task.succeed result
+
+        initWithNpm : Task FileSystem.Error CliResult
+        initWithNpm =
+            initInTempDir
+                (\_ ->
+                    -- tell npm not to wait around for a network it doesn't
+                    -- have (in the nix sandbox where we're running the tests)
+                    Dict.singleton "npm_config_offline" "true"
+                )
+
+        initWithoutNpm : Task FileSystem.Error CliResult
+        initWithoutNpm =
+            initInTempDir
+                (\dir ->
+                    -- A PATH of just the temp dir, which has no npm in it
+                    -- (the CLI node's absolute path).
+                    Dict.singleton "PATH" (pathToString dir)
+                )
+
+        npmNotFoundError : String
+        npmNotFoundError =
+            when platform is
+                Node.Win32 ->
+                    "'npm' is not recognized"
+
+                _ ->
+                    "Couldn't run `npm install`: ENOENT"
     in
     describe "init command"
         [ await "run init without a directory" (runCli [ "init" ]) <| \result ->
@@ -99,11 +119,19 @@ tests { fsPerm, procPerm, platform, nodePath } =
                 , test "exits with an error code" <| \_ ->
                     Expect.equal 2 result.exitCode
                 ]
-        , await "run init in a temp directory" initInTempDir <| \result ->
+        , await "run init with npm available" initWithNpm <| \result ->
           test "Starts an npm install" <| \_ ->
             result
                 |> Expect.all
                     [ .stdout >> Helpers.expectContains "Installing dependencies"
                     , .stderr >> Helpers.expectNotContains "ENOENT"
+                    -- we still fail to actually install the packages...
                     ]
+        , await "run init without npm available" initWithoutNpm <| \result ->
+            concat
+                [ test "says it couldn't run npm" <| \_ ->
+                    Helpers.expectContains npmNotFoundError result.stderr
+                , test "exits with an error code" <| \_ ->
+                    Expect.equal 2 result.exitCode
+                ]
         ]

@@ -49,17 +49,15 @@ init env =
                             , args = args
                             , options = parsedArgs.options
                             , env = env
-                            , localPackage = Nothing
                             }
 
-                    Just { first = "init-local", rest = [ localPackage, targetDir ] } ->
-                        CLI.Command.Init.run
+                    Just { first = "init-local", rest = args } ->
+                        CLI.Command.Init.runLocal
                             { fsPerm = fsPerm
                             , procPerm = procPerm
-                            , args = [ targetDir ]
+                            , args = args
                             , options = parsedArgs.options
                             , env = env
-                            , localPackage = Just localPackage
                             }
 
                     Just { first = "build", rest = args } ->

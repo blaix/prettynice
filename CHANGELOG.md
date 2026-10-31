@@ -2,9 +2,7 @@
 
 ## Unreleased
 
-* Better and more consistent errors from `prettynice` cli when `gren` or `npm` isn't on the PATH.
-* Fix `prettynice build` running an unrelated npm package called `gren` when an app doesn't have gren-lang installed.
-* Fix CLI output being cut off at the terminal's width instead of wrapping.
+* Lots of minor fixes and improvements to the `prettynice` cli.
 * Upgrade to gren 0.6 and associated packages
 
 ## 3.0.0 (2025-02-20)

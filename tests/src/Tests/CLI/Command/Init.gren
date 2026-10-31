@@ -3,11 +3,13 @@ module Tests.CLI.Command.Init exposing (tests)
 {-| End-to-end tests of `prettynice init`.
 -}
 
+import Bytes
 import ChildProcess
 import Dict exposing (Dict)
 import Expect
 import FileSystem
 import FileSystem.Path as Path exposing (Path)
+import Json.Decode as Decode
 import Node
 import Task exposing (Task)
 import Test.Runner.Effectful as Effectful exposing (await, concat, describe, test)
@@ -85,6 +87,37 @@ tests { fsPerm, procPerm, platform, nodePath } =
                     -- (the CLI node's absolute path).
                     Dict.singleton "PATH" (pathToString dir)
                 )
+
+        findRepo : Task FileSystem.Error Path
+        findRepo =
+            FileSystem.realPath fsPerm (Path.fromPosixString "..")
+
+        -- Run init-local in a new temp dir
+        initLocal : Task FileSystem.Error { repo : Path, grenJson : String }
+        initLocal =
+            Task.await findRepo <| \repo ->
+            Task.await makeTempDir <| \dir ->
+                let
+                    options =
+                        Helpers.defaultOptions procPerm
+
+                    doInitLocal =
+                        Helpers.runCliWith
+                            { options
+                                | nodePath = nodePath
+                                , env = Dict.singleton "npm_config_offline" "true"
+                            }
+                            [ "init-local", "..", pathToString dir ]
+
+                    readGrenJson =
+                        FileSystem.readFile fsPerm
+                            (Path.appendPosixString "server/gren.json" dir)
+                            |> Task.map (Bytes.toString >> Maybe.withDefault "")
+                in
+                Task.await (Task.mapError never doInitLocal) <| \_ ->
+                Task.await readGrenJson <| \grenJson ->
+                Task.await (removeDir dir) <| \_ ->
+                    Task.succeed { repo = repo, grenJson = grenJson }
     in
     describe "init command"
         [ await "run init without a directory" (runCli [ "init" ]) <| \result ->
@@ -99,6 +132,22 @@ tests { fsPerm, procPerm, platform, nodePath } =
                 [ test "prints init help" <| \_ ->
                     result.stdout
                         |> Helpers.expectContains "Initialize a new Prettynice project"
+                , test "exits successfully" <| \_ ->
+                    Expect.equal 0 result.exitCode
+                ]
+        , await "run init-local without arguments" (runCli [ "init-local" ]) <| \result ->
+            concat
+                [ test "prints init-local usage to stderr" <| \_ ->
+                    result.stderr
+                        |> Helpers.expectContains "prettynice init-local <prettynice> <directory>"
+                , test "exits with a usage error code" <| \_ ->
+                    Expect.equal 1 result.exitCode
+                ]
+        , await "run init-local --help" (runCli [ "init-local", "--help" ]) <| \result ->
+            concat
+                [ test "prints init-local help" <| \_ ->
+                    result.stdout
+                        |> Helpers.expectContains "uses a local checkout of"
                 , test "exits successfully" <| \_ ->
                     Expect.equal 0 result.exitCode
                 ]
@@ -124,5 +173,28 @@ tests { fsPerm, procPerm, platform, nodePath } =
                         |> Helpers.expectContains "Couldn't find `npm` on the PATH"
                 , test "exits with an error code" <| \_ ->
                     Expect.equal 2 result.exitCode
+                ]
+        , await "run init-local" initLocal <| \{ repo, grenJson } ->
+            let
+                dependency name =
+                    grenJson
+                        |> Decode.decodeString
+                            (Decode.at [ "dependencies", "direct", name ] Decode.string)
+                        |> Result.toMaybe
+
+                localPath path =
+                    Just ("local:" ++ pathToString path)
+
+                commonPath =
+                    Path.appendPosixString "packages/prettynice-common" repo
+            in
+            concat
+                [ test "points the server's prettynice at the local one" <| \_ ->
+                    dependency "blaix/prettynice"
+                        |> Expect.equal (localPath repo)
+                , test "points the server's prettynice-common at the local one" <| \_ ->
+                    dependency "blaix/prettynice-common"
+                        |> Expect.equal (localPath commonPath)
+                -- test for local cli coming soon...
                 ]
         ]

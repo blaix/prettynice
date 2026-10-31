@@ -1,11 +1,14 @@
-module CLI.Command.Init exposing (run)
+module CLI.Command.Init exposing (run, runLocal)
 
 import Ansi
+import Bytes
 import CLI.Command as Command
 import ChildProcess
 import Dict exposing (Dict)
 import FileSystem
 import FileSystem.Path as Path exposing (Path)
+import Json.Decode as Decode
+import Json.Encode as Encode
 import Node exposing (Environment)
 import Stream.Log
 import Task exposing (Task)
@@ -14,9 +17,19 @@ import UI.Attribute as Attr
 
 
 type RunAction
-    = InitializeProject String
+    = InitializeProject { dirName : String, framework : Framework }
     | ShowHelp
     | UsageError
+
+
+{-| Where the new app gets prettynice from.
+
+LocalFramework lets you point dependencies at a checked-out development version
+of the cli and gren packages. Usable via `just init-local`.
+-}
+type Framework
+    = PublishedFramework
+    | LocalFramework String
 
 
 type Error
@@ -24,33 +37,57 @@ type Error
     | ChildProcessError Command.RunError
 
 
-run :
+type alias Config =
     { fsPerm : FileSystem.Permission
     , procPerm : ChildProcess.Permission
     , args : Array String
     , options : Command.Options
     , env : Environment
-    , localPackage : Maybe String
     }
+
+
+{-| `prettynice init <directory>`
+-}
+run : Config -> Task Command.Error UI.Element
+run config =
+    perform config
+        { help = viewHelp, usage = viewUsage }
+        (route config.args config.options)
+
+
+{-| `prettynice init-local <prettynice> <directory>`: like `init`, but the app
+gets prettynice from a local checkout of it, for testing in local development.
+-}
+runLocal : Config -> Task Command.Error UI.Element
+runLocal config =
+    perform config
+        { help = viewLocalHelp, usage = viewLocalUsage }
+        (routeLocal config.args config.options)
+
+
+perform :
+    Config
+    -> { help : UI.Element, usage : UI.Element }
+    -> RunAction
     -> Task Command.Error UI.Element
-run { fsPerm, procPerm, args, options, env, localPackage } =
-    when route args options is
-        InitializeProject dirName ->
+perform { fsPerm, procPerm, env } { help, usage } action =
+    when action is
+        InitializeProject { dirName, framework } ->
             initializeProject
                 { fsPerm = fsPerm
                 , procPerm = procPerm
                 , dirName = dirName
+                , framework = framework
                 , env = env
-                , localPackage = localPackage
                 }
 
         ShowHelp ->
-            Task.succeed viewHelp
+            Task.succeed help
 
         UsageError ->
             Task.fail
                 { exitCode = 1
-                , message = viewUsage
+                , message = usage
                 }
 
 
@@ -58,19 +95,14 @@ initializeProject :
     { fsPerm : FileSystem.Permission
     , procPerm : ChildProcess.Permission
     , dirName : String
+    , framework : Framework
     , env : Environment
-    , localPackage : Maybe String
     }
     -> Task Command.Error UI.Element
-initializeProject { fsPerm, dirName, procPerm, env, localPackage } =
+initializeProject { fsPerm, procPerm, dirName, framework, env } =
     let
         targetPath =
-            when env.platform is
-                Node.Win32 ->
-                    Path.fromWin32String dirName
-
-                _ ->
-                    Path.fromPosixString dirName
+            toPath env.platform dirName
 
         templatePath =
             Path.parentPath env.applicationPath
@@ -79,110 +111,51 @@ initializeProject { fsPerm, dirName, procPerm, env, localPackage } =
                 |> Path.appendPosixString "templates"
                 |> Path.appendPosixString "init"
 
-        npmInstallConfig =
-            { fsPerm = fsPerm
-            , procPerm = procPerm
-            , platform = env.platform
-            , dirName = dirName
-            , localPackage = localPackage
-            }
+        resolvePath dir =
+            FileSystem.realPath fsPerm (toPath env.platform dir)
+                |> Task.mapError FileSystemError
+
+        log =
+            Stream.Log.line env.stdout
+
+        installDependencies : Task Error {}
+        installDependencies =
+            let
+                npmConfig =
+                    { fsPerm = fsPerm
+                    , procPerm = procPerm
+                    , platform = env.platform
+                    , dirName = dirName
+                    }
+
+                useLocalGrenPackages frameworkPath =
+                    pointGrenJsonAt
+                        { fsPerm = fsPerm
+                        , platform = env.platform
+                        , appPath = targetPath
+                        , frameworkPath = frameworkPath
+                        }
+            in
+            when framework is
+                PublishedFramework ->
+                    -- a normal npm install
+                    npmInstall npmConfig []
+
+                LocalFramework frameworkDir ->
+                    Task.await (resolvePath frameworkDir) <| \frameworkPath ->
+                    Task.await (useLocalGrenPackages frameworkPath) <| \_ ->
+                        -- npm install passing path to the local prettynice npm package
+                        npmInstall npmConfig [ pathToString env.platform frameworkPath ]
     in
-    Stream.Log.line env.stdout "🤖 Generating project..."
+    log "🤖 Generating project..."
         |> Task.andThen (\_ -> copyDirectory fsPerm templatePath targetPath)
-        |> Task.andThen (\_ -> Stream.Log.line env.stdout "🤖 Installing dependencies...")
-        |> Task.andThen (\_ -> npmInstall npmInstallConfig)
+        |> Task.andThen (\_ -> log "🤖 Installing dependencies...")
+        |> Task.andThen (\_ -> installDependencies)
         |> Task.mapError (\err -> { exitCode = 2, message = viewInitError err })
         |> Task.map (\_ -> viewInitSuccess dirName)
 
 
-ignores : Array String
-ignores =
-    [ "node_modules"
-    , "tests"
-    , "dist"
-    , "build"
-    , "docs.json"
-    , ".gren"
-    , ".devbox"
-    ]
-
-
-npmInstall :
-    { fsPerm : FileSystem.Permission
-    , procPerm : ChildProcess.Permission
-    , platform : Node.Platform
-    , dirName : String
-    , localPackage : Maybe String
-    }
-    -> Task Error {}
-npmInstall { fsPerm, procPerm, platform, dirName, localPackage } =
-    let
-        args =
-            when localPackage is
-                Just pkg ->
-                    [ "install", pkg ]
-
-                Nothing ->
-                    [ "install" ]
-    in
-    Command.run
-        { fsPerm = fsPerm
-        , procPerm = procPerm
-        , platform = platform
-        , workingDirectory = dirName
-        }
-        "npm"
-        args
-        |> Task.map (\_ -> {})
-        |> Task.mapError ChildProcessError
-
-
-copyDirectory : FileSystem.Permission -> Path -> Path -> Task Error {}
-copyDirectory fsPerm sourcePath targetPath =
-    FileSystem.makeDirectory fsPerm { recursive = True } targetPath
-        |> Task.andThen (\_ -> FileSystem.listDirectory fsPerm sourcePath)
-        |> Task.mapError FileSystemError
-        |> Task.andThen (copyEntries fsPerm sourcePath targetPath)
-
-
-copyEntries : FileSystem.Permission -> Path -> Path -> Array { entityType : FileSystem.EntityType, path : Path } -> Task Error {}
-copyEntries fsPerm sourcePath targetPath entries =
-    when Array.popFirst entries is
-        Nothing ->
-            Task.succeed {}
-
-        Just { first = entry, rest = remainingEntries } ->
-            let
-                sourceEntry =
-                    Path.join [ sourcePath, entry.path ]
-
-                targetEntry =
-                    Path.join [ targetPath, entry.path ]
-
-                entryName =
-                    Path.filenameWithExtension entry.path
-            in
-            if Array.member entryName ignores then
-                copyEntries fsPerm sourcePath targetPath remainingEntries
-
-            else
-                when entry.entityType is
-                    FileSystem.Directory ->
-                        copyDirectory fsPerm sourceEntry targetEntry
-                            |> Task.andThen (\_ -> copyEntries fsPerm sourcePath targetPath remainingEntries)
-
-                    FileSystem.File ->
-                        FileSystem.copyFile fsPerm targetEntry sourceEntry
-                            |> Task.mapError FileSystemError
-                            |> Task.andThen (\_ -> copyEntries fsPerm sourcePath targetPath remainingEntries)
-
-                    _ ->
-                        copyEntries fsPerm sourcePath targetPath remainingEntries
-
-
-indent : String
-indent =
-    "    "
+-- VIEWS
 
 
 viewHelp : UI.Element
@@ -214,6 +187,45 @@ viewUsage =
         , UI.row [ Attr.color Ansi.Cyan ]
             [ UI.text [] indent
             , UI.text [] "prettynice init my-app"
+            ]
+        ]
+
+
+viewLocalHelp : UI.Element
+viewLocalHelp =
+    UI.column []
+        [ UI.text [] "Initialize a new Prettynice project that uses a local checkout of"
+        , UI.text [] "prettynice's cli and gren packages, for local development."
+        , UI.text [] ""
+        , viewLocalUsage
+        ]
+
+
+viewLocalUsage : UI.Element
+viewLocalUsage =
+    UI.column []
+        [ UI.text [] "Usage:"
+        , UI.row [ Attr.color Ansi.Cyan ]
+            [ UI.text [] indent
+            , UI.text [] "prettynice init-local <prettynice> <directory>"
+            ]
+        , UI.text [] ""
+        , UI.text [] "Arguments:"
+        , UI.row []
+            [ UI.text [] indent
+            , UI.text [ Attr.color Ansi.Cyan ] "<prettynice> "
+            , UI.text [] " Path to a local checkout of the prettynice repo"
+            ]
+        , UI.row []
+            [ UI.text [] indent
+            , UI.text [ Attr.color Ansi.Cyan ] "<directory>  "
+            , UI.text [] " Path where the new project will be created"
+            ]
+        , UI.text [] ""
+        , UI.text [] "Example:"
+        , UI.row [ Attr.color Ansi.Cyan ]
+            [ UI.text [] indent
+            , UI.text [] "prettynice init-local ../prettynice my-app"
             ]
         ]
 
@@ -268,16 +280,189 @@ viewInitError error =
         ]
 
 
+-- HELPERS
+
+
+{-| Point the app at a local copy of prettynice's packages, instead of
+the published ones.
+-}
+pointGrenJsonAt :
+    { fsPerm : FileSystem.Permission
+    , platform : Node.Platform
+    , appPath : Path
+    , frameworkPath : Path
+    }
+    -> Task Error {}
+pointGrenJsonAt { fsPerm, platform, appPath, frameworkPath } =
+    let
+        grenJson =
+            Path.appendPosixString "server/gren.json" appPath
+
+        quote =
+            Encode.string >> Encode.encode 0
+
+        dependency name constraint =
+            quote name ++ ": " ++ quote constraint
+
+        useLocal name localPath json =
+            let
+                version =
+                    Decode.at [ "dependencies", "direct", name ] Decode.string
+            in
+            when Decode.decodeString version json is
+                Ok published ->
+                    String.replace
+                        (dependency name published)
+                        (dependency name ("local:" ++ pathToString platform localPath))
+                        json
+
+                Err _ ->
+                    json
+
+        commonPath =
+            Path.appendPosixString "packages/prettynice-common" frameworkPath
+    in
+    FileSystem.readFile fsPerm grenJson
+        |> Task.map (Bytes.toString >> Maybe.withDefault "")
+        |> Task.map
+            (useLocal "blaix/prettynice" frameworkPath
+                >> useLocal "blaix/prettynice-common" commonPath
+            )
+        |> Task.map Bytes.fromString
+        |> Task.andThen (\json -> FileSystem.writeFile fsPerm json grenJson)
+        |> Task.map (\_ -> {})
+        |> Task.mapError FileSystemError
+
+
+toPath : Node.Platform -> String -> Path
+toPath platform =
+    when platform is
+        Node.Win32 ->
+            Path.fromWin32String
+
+        _ ->
+            Path.fromPosixString
+
+
+pathToString : Node.Platform -> Path -> String
+pathToString platform =
+    when platform is
+        Node.Win32 ->
+            Path.toWin32String
+
+        _ ->
+            Path.toPosixString
+
+
+ignores : Array String
+ignores =
+    [ "node_modules"
+    , "tests"
+    , "dist"
+    , "build"
+    , "docs.json"
+    , ".gren"
+    , ".devbox"
+    ]
+
+
+npmInstall :
+    { fsPerm : FileSystem.Permission
+    , procPerm : ChildProcess.Permission
+    , platform : Node.Platform
+    , dirName : String
+    }
+    -> Array String
+    -> Task Error {}
+npmInstall { fsPerm, procPerm, platform, dirName } packages =
+    Command.run
+        { fsPerm = fsPerm
+        , procPerm = procPerm
+        , platform = platform
+        , workingDirectory = dirName
+        }
+        "npm"
+        (Array.pushFirst "install" packages)
+        |> Task.map (\_ -> {})
+        |> Task.mapError ChildProcessError
+
+
+copyDirectory : FileSystem.Permission -> Path -> Path -> Task Error {}
+copyDirectory fsPerm sourcePath targetPath =
+    FileSystem.makeDirectory fsPerm { recursive = True } targetPath
+        |> Task.andThen (\_ -> FileSystem.listDirectory fsPerm sourcePath)
+        |> Task.mapError FileSystemError
+        |> Task.andThen (copyEntries fsPerm sourcePath targetPath)
+
+
+copyEntries : FileSystem.Permission -> Path -> Path -> Array { entityType : FileSystem.EntityType, path : Path } -> Task Error {}
+copyEntries fsPerm sourcePath targetPath entries =
+    when Array.popFirst entries is
+        Nothing ->
+            Task.succeed {}
+
+        Just { first = entry, rest = remainingEntries } ->
+            let
+                sourceEntry =
+                    Path.join [ sourcePath, entry.path ]
+
+                targetEntry =
+                    Path.join [ targetPath, entry.path ]
+
+                entryName =
+                    Path.filenameWithExtension entry.path
+            in
+            if Array.member entryName ignores then
+                copyEntries fsPerm sourcePath targetPath remainingEntries
+
+            else
+                when entry.entityType is
+                    FileSystem.Directory ->
+                        copyDirectory fsPerm sourceEntry targetEntry
+                            |> Task.andThen (\_ -> copyEntries fsPerm sourcePath targetPath remainingEntries)
+
+                    FileSystem.File ->
+                        FileSystem.copyFile fsPerm targetEntry sourceEntry
+                            |> Task.mapError FileSystemError
+                            |> Task.andThen (\_ -> copyEntries fsPerm sourcePath targetPath remainingEntries)
+
+                    _ ->
+                        copyEntries fsPerm sourcePath targetPath remainingEntries
+
+
+indent : String
+indent =
+    "    "
+
+
+-- Keep these at bottom because the record matches break syntax highlighting rest of file.
+-- https://github.com/MaeBrooks/tree-sitter-gren/issues/17
+
+
 route : Array String -> Command.Options -> RunAction
 route args options =
-    -- Keep this at bottom because it breaks syntax highlighting rest of file.
-    -- https://github.com/MaeBrooks/tree-sitter-gren/issues/17
     when { args = args, help = Dict.get "help" options } is
         { help = Just _ } ->
             ShowHelp
 
         { args = [ dirName ] } ->
-            InitializeProject dirName
+            InitializeProject { dirName = dirName, framework = PublishedFramework }
+
+        _ ->
+            UsageError
+
+
+routeLocal : Array String -> Command.Options -> RunAction
+routeLocal args options =
+    when { args = args, help = Dict.get "help" options } is
+        { help = Just _ } ->
+            ShowHelp
+
+        { args = [ framework, dirName ] } ->
+            InitializeProject
+                { dirName = dirName
+                , framework = LocalFramework framework
+                }
 
         _ ->
             UsageError

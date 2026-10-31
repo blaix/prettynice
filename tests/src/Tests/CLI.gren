@@ -9,7 +9,6 @@ import Expect
 import FileSystem
 import Node
 import Test.Runner.Effectful as Effectful exposing (await, concat, describe, test)
-import Tests.CLI.Command
 import Tests.CLI.Command.Build
 import Tests.CLI.Command.Init
 import Tests.CLI.Command.Version
@@ -29,8 +28,7 @@ tests config =
             Helpers.runCli config.procPerm
     in
     describe "CLI tests"
-        [ Tests.CLI.Command.tests |> Effectful.wrap
-        , Tests.CLI.Command.Build.tests config
+        [ Tests.CLI.Command.Build.tests config
         , Tests.CLI.Command.Init.tests config
         , Tests.CLI.Command.Version.tests config.procPerm
         , await "run with no command" (runCli []) <| \result ->

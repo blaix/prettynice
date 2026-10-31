@@ -2,7 +2,7 @@ module CLI.Command.Init exposing (run)
 
 import Ansi
 import CLI.Command as Command
-import ChildProcess exposing (WorkingDirectory(..))
+import ChildProcess
 import Dict exposing (Dict)
 import FileSystem
 import FileSystem.Path as Path exposing (Path)
@@ -21,7 +21,7 @@ type RunAction
 
 type Error
     = FileSystemError FileSystem.Error
-    | ChildProcessError ChildProcess.FailedRun
+    | ChildProcessError Command.RunError
 
 
 run :
@@ -80,7 +80,8 @@ initializeProject { fsPerm, dirName, procPerm, env, localPackage } =
                 |> Path.appendPosixString "init"
 
         npmInstallConfig =
-            { procPerm = procPerm
+            { fsPerm = fsPerm
+            , procPerm = procPerm
             , platform = env.platform
             , dirName = dirName
             , localPackage = localPackage
@@ -107,20 +108,15 @@ ignores =
 
 
 npmInstall :
-    { procPerm : ChildProcess.Permission
+    { fsPerm : FileSystem.Permission
+    , procPerm : ChildProcess.Permission
     , platform : Node.Platform
     , dirName : String
     , localPackage : Maybe String
     }
     -> Task Error {}
-npmInstall { procPerm, platform, dirName, localPackage } =
+npmInstall { fsPerm, procPerm, platform, dirName, localPackage } =
     let
-        runOptions =
-            { ChildProcess.defaultRunOptions
-                | shell = Command.shellFor platform
-                , workingDirectory = SetWorkingDirectory dirName
-            }
-
         args =
             when localPackage is
                 Just pkg ->
@@ -129,7 +125,14 @@ npmInstall { procPerm, platform, dirName, localPackage } =
                 Nothing ->
                     [ "install" ]
     in
-    ChildProcess.run procPerm "npm" args runOptions
+    Command.run
+        { fsPerm = fsPerm
+        , procPerm = procPerm
+        , platform = platform
+        , workingDirectory = dirName
+        }
+        "npm"
+        args
         |> Task.map (\_ -> {})
         |> Task.mapError ChildProcessError
 
@@ -256,8 +259,8 @@ viewInitError error =
                 FileSystemError fsError ->
                     FileSystem.errorToString fsError
 
-                ChildProcessError failedRun ->
-                    Command.failedRunToString failedRun
+                ChildProcessError runError ->
+                    Command.runErrorToString runError
     in
     UI.row [ Attr.color Ansi.Red ]
         [ UI.text [] "Failed to initialize project: "

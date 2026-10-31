@@ -85,15 +85,6 @@ tests { fsPerm, procPerm, platform, nodePath } =
                     -- (the CLI node's absolute path).
                     Dict.singleton "PATH" (pathToString dir)
                 )
-
-        npmNotFoundError : String
-        npmNotFoundError =
-            when platform is
-                Node.Win32 ->
-                    "'npm' is not recognized"
-
-                _ ->
-                    "Couldn't run `npm install`: ENOENT"
     in
     describe "init command"
         [ await "run init without a directory" (runCli [ "init" ]) <| \result ->
@@ -129,7 +120,8 @@ tests { fsPerm, procPerm, platform, nodePath } =
         , await "run init without npm available" initWithoutNpm <| \result ->
             concat
                 [ test "says it couldn't run npm" <| \_ ->
-                    Helpers.expectContains npmNotFoundError result.stderr
+                    result.stderr
+                        |> Helpers.expectContains "Couldn't find `npm` on the PATH"
                 , test "exits with an error code" <| \_ ->
                     Expect.equal 2 result.exitCode
                 ]

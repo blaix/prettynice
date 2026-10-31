@@ -2,15 +2,19 @@ module CLI.Command exposing
     ( Args
     , Error
     , Options
-    , failedRunToString
-    , shellFor
+    , RunError
+    , run
+    , runErrorToString
     )
 
 import Args
 import Bytes
-import ChildProcess
+import ChildProcess exposing (WorkingDirectory(..))
 import Dict exposing (Dict)
+import FileSystem
+import FileSystem.Path as Path exposing (Path)
 import Node
+import Task exposing (Task)
 import UI
 
 
@@ -28,27 +32,188 @@ type alias Options =
     Dict String { optionType : Args.OptionType, values : Array String }
 
 
-{-| Describe a child process's failure, for a command's error message.
+type RunError
+    = ProgramNotFound String
+    | RunFailed ChildProcess.FailedRun
+
+
+{-| Run a program from the PATH, in the given directory.
 -}
-failedRunToString : ChildProcess.FailedRun -> String
-failedRunToString failedRun =
-    when failedRun is
-        ChildProcess.InitError { program, arguments, errorCode } ->
+run :
+    { fsPerm : FileSystem.Permission
+    , procPerm : ChildProcess.Permission
+    , platform : Node.Platform
+    , workingDirectory : String
+    }
+    -> String
+    -> Array String
+    -> Task RunError ChildProcess.SuccessfulRun
+run { fsPerm, procPerm, platform, workingDirectory } program args =
+    let
+        runOptions =
+            { ChildProcess.defaultRunOptions
+                | shell = shellFor platform
+                , workingDirectory = SetWorkingDirectory workingDirectory
+            }
+
+        findProgram =
+            findOnPath { fsPerm = fsPerm, platform = platform } program
+    in
+    Task.await findProgram <| \found ->
+        when found is
+            Nothing ->
+                Task.fail (ProgramNotFound program)
+
+            Just _ ->
+                ChildProcess.run procPerm program args runOptions
+                    |> Task.mapError RunFailed
+
+
+{-| Describe why `run` failed, for a command's error message.
+-}
+runErrorToString : RunError -> String
+runErrorToString runError =
+    when runError is
+        ProgramNotFound program ->
+            "Couldn't find `" ++ program ++ "` on the PATH."
+
+        RunFailed (ChildProcess.InitError { program, arguments, errorCode }) ->
             "Couldn't run `"
                 ++ String.join " " (Array.pushFirst program arguments)
                 ++ "`: "
                 ++ errorCode
 
-        ChildProcess.ProgramError { stderr } ->
+        RunFailed (ChildProcess.ProgramError { stderr }) ->
             stderr
                 |> Bytes.toString
                 |> Maybe.withDefault "(failed to decode error message)"
 
 
+{-| Find a program on the PATH, the way a shell would.
+-}
+findOnPath :
+    { fsPerm : FileSystem.Permission
+    , platform : Node.Platform
+    }
+    -> String
+    -> Task x (Maybe Path)
+findOnPath { fsPerm, platform } program =
+    Node.getEnvironmentVariables
+        |> Task.map (\env -> pathCandidates { platform = platform, env = env } program)
+        |> Task.andThen (firstExecutable fsPerm)
+
+
+{-| Where a shell would look for a program.
+
+Constructs an array of full program paths for every directory in PATH.
+-}
+pathCandidates :
+    { platform : Node.Platform
+    , env : Dict String String
+    }
+    -> String
+    -> Array Path
+pathCandidates { platform, env } program =
+    let
+        getVar name =
+            when platform is
+                Node.Win32 ->
+                    -- Node uses the first of more than one spelling.
+                    env
+                        |> Dict.foldl
+                            (\key value found ->
+                                if found == Nothing && String.toUpper key == name then
+                                    Just value
+
+                                else
+                                    found
+                            )
+                            Nothing
+
+                _ ->
+                    Dict.get name env
+
+        splitVar name =
+            getVar name
+                |> Maybe.withDefault ""
+                |> String.split (pathSeparator platform)
+                |> Array.keepIf (\part -> part /= "")
+
+        fileNames =
+            when platform is
+                Node.Win32 ->
+                    splitVar "PATHEXT"
+                        |> Array.map (\extension -> program ++ extension)
+
+                _ ->
+                    [ program ]
+    in
+    splitVar "PATH"
+        |> Array.map
+            (\directory ->
+                fileNames
+                    |> Array.map
+                        (\fileName ->
+                            Path.appendPosixString fileName (toPath platform directory)
+                        )
+            )
+        |> Array.flatten
+
+
+firstExecutable : FileSystem.Permission -> Array Path -> Task x (Maybe Path)
+firstExecutable fsPerm paths =
+    when Array.popFirst paths is
+        Nothing ->
+            Task.succeed Nothing
+
+        Just { first, rest } ->
+            Task.await (isExecutableFile fsPerm first) <| \executable ->
+                if executable then
+                    Task.succeed (Just first)
+
+                else
+                    firstExecutable fsPerm rest
+
+
+isExecutableFile : FileSystem.Permission -> Path -> Task x Bool
+isExecutableFile fsPerm path =
+    FileSystem.metadata fsPerm { resolveLink = True } path
+        |> Task.andThen
+            (\metadata ->
+                if metadata.entityType == FileSystem.File then
+                    FileSystem.checkAccess fsPerm [ FileSystem.Execute ] path
+                        |> Task.map (\_ -> True)
+
+                else
+                    Task.succeed False
+            )
+        |> Task.onError (\_ -> Task.succeed False)
+
+
+pathSeparator : Node.Platform -> String
+pathSeparator platform =
+    when platform is
+        Node.Win32 ->
+            ";"
+
+        _ ->
+            ":"
+
+
+toPath : Node.Platform -> String -> Path
+toPath platform =
+    when platform is
+        Node.Win32 ->
+            Path.fromWin32String
+
+        _ ->
+            Path.fromPosixString
+
+
 {-| What shell do we use to start a program?
 
 Normally we want NoShell, so we can have direct insight into its failures
-for good error messages (e.g. if npm or gren is missing).
+for good error messages.
 
 But on Windows, programs installed through npm are `.cmd` scripts, which Node
 can only start through a shell. So there we fall back to the default shell, at

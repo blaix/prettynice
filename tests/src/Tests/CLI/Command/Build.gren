@@ -4,6 +4,7 @@ module Tests.CLI.Command.Build exposing (tests)
 -}
 
 import ChildProcess exposing (WorkingDirectory(..))
+import Dict exposing (Dict)
 import Expect
 import FileSystem
 import FileSystem.Path as Path exposing (Path)
@@ -20,7 +21,7 @@ tests :
     , nodePath : String
     }
     -> Effectful.Test
-tests { fsPerm, procPerm, platform } =
+tests { fsPerm, procPerm, platform, nodePath } =
     let
         runCli =
             Helpers.runCli procPerm
@@ -44,27 +45,46 @@ tests { fsPerm, procPerm, platform } =
                 |> Task.map
                     (Path.appendPosixString "../bin/index.js" >> pathToString)
 
-        buildIn : Path -> String -> Task Never CliResult
-        buildIn dir cliPath =
+        buildIn : Path -> String -> Dict String String -> Task Never CliResult
+        buildIn dir cliPath env =
             let
                 options =
                     Helpers.defaultOptions procPerm
             in
             Helpers.runCliWith
                 { options
-                    | cliPath = cliPath
+                    | nodePath = nodePath
+                    , cliPath = cliPath
                     , workingDirectory = SetWorkingDirectory (pathToString dir)
+                    , env = env
                 }
                 [ "build" ]
 
         -- Run build in a new, empty temp directory, then remove it.
-        buildInEmptyDir : Task FileSystem.Error CliResult
-        buildInEmptyDir =
+        buildInEmptyDir : (Path -> Dict String String) -> Task FileSystem.Error CliResult
+        buildInEmptyDir envFor =
             Task.await findCli <| \cliPath ->
             Task.await makeTempDir <| \dir ->
-            Task.await (Task.mapError never (buildIn dir cliPath)) <| \result ->
-            Task.await (removeDir dir) <| \_ ->
-                Task.succeed result
+                let
+                    build =
+                        buildIn dir cliPath (envFor dir)
+                in
+                Task.await (Task.mapError never build) <| \result ->
+                Task.await (removeDir dir) <| \_ ->
+                    Task.succeed result
+
+        buildWithGren : Task FileSystem.Error CliResult
+        buildWithGren =
+            buildInEmptyDir (\_ -> Dict.empty)
+
+        buildWithoutGren : Task FileSystem.Error CliResult
+        buildWithoutGren =
+            buildInEmptyDir
+                (\dir ->
+                    -- A PATH of just the temp dir, which has no gren in it
+                    -- (the CLI node's absolute path).
+                    Dict.singleton "PATH" (pathToString dir)
+                )
     in
     describe "build command"
         [ await "run build --help" (runCli [ "build", "--help" ]) <| \result ->
@@ -74,11 +94,19 @@ tests { fsPerm, procPerm, platform } =
                 , test "exits successfully" <| \_ ->
                     Expect.equal 0 result.exitCode
                 ]
-        , await "run build in an empty directory" buildInEmptyDir <| \result ->
+        , await "run build in an empty directory" buildWithGren <| \result ->
           test "fails expectedly" <| \_ ->
             result
                 |> Expect.all
                     [ .stderr >> Helpers.expectContains "COULDN'T FIND PROJECT"
                     , .exitCode >> Expect.equal 1
                     ]
+        , await "run build without gren available" buildWithoutGren <| \result ->
+            concat
+                [ test "says it couldn't find gren" <| \_ ->
+                    result.stderr
+                        |> Helpers.expectContains "Couldn't find `gren` on the PATH"
+                , test "exits with an error code" <| \_ ->
+                    Expect.equal 1 result.exitCode
+                ]
         ]

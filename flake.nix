@@ -30,7 +30,25 @@
         pkgs.just
         pkgs.nixfmt
         pkgs.nodejs_24
+        pkgs.prefetch-npm-deps
       ];
+
+      # An npm cache of the packages in the init template's lockfile, so the
+      # tests can install a new app's packages without a network.
+      # `just lock-template` updates the hash.
+      templateNpmDepsFor =
+        pkgs:
+        pkgs.fetchNpmDeps {
+          name = "prettynice-template-npm-deps";
+          src = pkgs.lib.fileset.toSource {
+            root = ./templates/init;
+            fileset = ./templates/init/package-lock.json;
+          };
+          # Version 2 also caches the packages' registry metadata, which npm
+          # needs to resolve the template's version ranges offline.
+          fetcherVersion = 2;
+          hash = pkgs.lib.fileContents ./templates/init-npm-deps.hash;
+        };
 
       # A check that runs `just <recipe>` on a writable copy of the source, in
       # the sandbox: the recipe is the single definition of what's checked.
@@ -45,6 +63,12 @@
             chmod -R u+w src
             cd src
             export HOME=$TMPDIR
+            # npm writes to its cache, and the store is read-only.
+            cp -r ${templateNpmDepsFor pkgs} $TMPDIR/npm-cache
+            chmod -R u+w $TMPDIR/npm-cache
+            export npm_config_cache=$TMPDIR/npm-cache
+            # There's no network here, so don't let npm wait for one.
+            export npm_config_offline=true
             just ${recipe}
             touch $out
           '';

@@ -50,6 +50,7 @@ tests { fsPerm, procPerm, platform, nodePath } =
         pathToString =
             Helpers.pathToString platform
 
+        -- Run prettynice init in given path with given env
         initIn : Path -> Dict String String -> Task Never CliResult
         initIn dir env =
             let
@@ -63,22 +64,38 @@ tests { fsPerm, procPerm, platform, nodePath } =
                 }
                 [ "init", pathToString dir ]
 
+        -- run the given callback, passing it a temp dir path that is deleted afterwards
+        inTempDir : (Path -> Task FileSystem.Error a) -> Task FileSystem.Error a
+        inTempDir use =
+            Task.await makeTempDir <| \dir ->
+                let
+                    attempt =
+                        use dir
+                            |> Task.map Ok
+                            |> Task.onError (Err >> Task.succeed)
+                in
+                Task.await attempt <| \result ->
+                Task.await (removeDir dir) <| \_ ->
+                    when result is
+                        Ok value ->
+                            Task.succeed value
+
+                        Err err ->
+                            Task.fail err
+
+        -- run prettynice init in a temp dir, with env from the given callback.
+        -- the callback receives the temp dir so we can isolate PATH if needed.
         initInTempDir : (Path -> Dict String String) -> Task FileSystem.Error CliResult
         initInTempDir envFor =
-            Task.await makeTempDir <| \dir ->
-            Task.await (Task.mapError never (initIn dir (envFor dir))) <| \result ->
-            Task.await (removeDir dir) <| \_ ->
-                Task.succeed result
+            inTempDir <| \dir ->
+                Task.mapError never (initIn dir (envFor dir))
 
+        -- prettynice init with npm available
         initWithNpm : Task FileSystem.Error CliResult
         initWithNpm =
-            initInTempDir
-                (\_ ->
-                    -- tell npm not to wait around for a network it doesn't
-                    -- have (in the nix sandbox where we're running the tests)
-                    Dict.singleton "npm_config_offline" "true"
-                )
+            initInTempDir (\_ -> Dict.empty)
 
+        -- prettynice init without npm available
         initWithoutNpm : Task FileSystem.Error CliResult
         initWithoutNpm =
             initInTempDir
@@ -88,36 +105,51 @@ tests { fsPerm, procPerm, platform, nodePath } =
                     Dict.singleton "PATH" (pathToString dir)
                 )
 
-        findRepo : Task FileSystem.Error Path
-        findRepo =
+        repoRoot : Task FileSystem.Error Path
+        repoRoot =
             FileSystem.realPath fsPerm (Path.fromPosixString "..")
 
         -- Run init-local in a new temp dir
-        initLocal : Task FileSystem.Error { repo : Path, grenJson : String }
+        initLocal : Task FileSystem.Error
+            { repo : Path
+            , result : CliResult
+            , grenJson : String
+            , cliPath : Maybe Path
+            }
         initLocal =
-            Task.await findRepo <| \repo ->
-            Task.await makeTempDir <| \dir ->
+            Task.await repoRoot <| \repo ->
+            inTempDir <| \dir ->
                 let
                     options =
                         Helpers.defaultOptions procPerm
 
                     doInitLocal =
                         Helpers.runCliWith
-                            { options
-                                | nodePath = nodePath
-                                , env = Dict.singleton "npm_config_offline" "true"
-                            }
+                            { options | nodePath = nodePath }
                             [ "init-local", "..", pathToString dir ]
 
                     readGrenJson =
                         FileSystem.readFile fsPerm
                             (Path.appendPosixString "server/gren.json" dir)
                             |> Task.map (Bytes.toString >> Maybe.withDefault "")
+
+                    -- Where npm linked the app's prettynice, which is what
+                    -- `npx prettynice` runs.
+                    readCliPath =
+                        FileSystem.realPath fsPerm
+                            (Path.appendPosixString "node_modules/prettynice" dir)
+                            |> Task.map Just
+                            |> Task.onError (\_ -> Task.succeed Nothing)
                 in
-                Task.await (Task.mapError never doInitLocal) <| \_ ->
+                Task.await (Task.mapError never doInitLocal) <| \result ->
                 Task.await readGrenJson <| \grenJson ->
-                Task.await (removeDir dir) <| \_ ->
-                    Task.succeed { repo = repo, grenJson = grenJson }
+                Task.await readCliPath <| \cliPath ->
+                    Task.succeed
+                        { repo = repo
+                        , result = result
+                        , grenJson = grenJson
+                        , cliPath = cliPath
+                        }
     in
     describe "init command"
         [ await "run init without a directory" (runCli [ "init" ]) <| \result ->
@@ -174,7 +206,7 @@ tests { fsPerm, procPerm, platform, nodePath } =
                 , test "exits with an error code" <| \_ ->
                     Expect.equal 2 result.exitCode
                 ]
-        , await "run init-local" initLocal <| \{ repo, grenJson } ->
+        , await "run init-local" initLocal <| \{ repo, result, grenJson, cliPath } ->
             let
                 dependency name =
                     grenJson
@@ -189,12 +221,17 @@ tests { fsPerm, procPerm, platform, nodePath } =
                     Path.appendPosixString "packages/prettynice-common" repo
             in
             concat
-                [ test "points the server's prettynice at the local one" <| \_ ->
+                [ test "exits successfully" <| \_ ->
+                    Expect.equal 0 result.exitCode
+                        |> Expect.onFail (result.stdout ++ result.stderr)
+                , test "points the server's prettynice at the local one" <| \_ ->
                     dependency "blaix/prettynice"
                         |> Expect.equal (localPath repo)
                 , test "points the server's prettynice-common at the local one" <| \_ ->
                     dependency "blaix/prettynice-common"
                         |> Expect.equal (localPath commonPath)
-                -- test for local cli coming soon...
+                , test "points the app's prettynice cli at the local one" <| \_ ->
+                    Maybe.map pathToString cliPath
+                        |> Expect.equal (Just (pathToString repo))
                 ]
         ]

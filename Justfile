@@ -66,6 +66,7 @@ init-local TARGET:
 [doc("Regenerate the init template's package-lock.json")]
 lock-template:
     node scripts/template_lock.js write
+    NPM_FETCHER_VERSION=2 prefetch-npm-deps templates/init/package-lock.json > templates/init-npm-deps.hash
 
 header MSG:
     @echo -e "\n{{ green }}{{ MSG }}{{ nc }}"

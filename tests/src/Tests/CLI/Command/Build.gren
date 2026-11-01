@@ -81,6 +81,29 @@ tests { fsPerm, procPerm, platform, nodePath } =
                     -- (the CLI node's absolute path).
                     Dict.singleton "PATH" (pathToString dir)
                 )
+
+        -- Make an app with init-local in a new temp dir, build it, then remove
+        -- the dir.
+        buildInitLocalApp : Task FileSystem.Error { initLocal : CliResult, build : CliResult }
+        buildInitLocalApp =
+            Task.await findCli <| \cliPath ->
+            Task.await makeTempDir <| \dir ->
+                let
+                    options =
+                        Helpers.defaultOptions procPerm
+
+                    initLocal =
+                        Helpers.runCliWith
+                            { options | nodePath = nodePath }
+                            [ "init-local", "..", pathToString dir ]
+
+                    build =
+                        buildIn dir cliPath Dict.empty
+                in
+                Task.await (Task.mapError never initLocal) <| \initLocalResult ->
+                Task.await (Task.mapError never build) <| \buildResult ->
+                Task.await (removeDir dir) <| \_ ->
+                    Task.succeed { initLocal = initLocalResult, build = buildResult }
     in
     describe "build command"
         [ await "run build --help" (runCli [ "build", "--help" ]) <| \result ->
@@ -104,5 +127,14 @@ tests { fsPerm, procPerm, platform, nodePath } =
                         |> Helpers.expectContains "Couldn't find `gren` on the PATH"
                 , test "exits with an error code" <| \_ ->
                     Expect.equal 1 result.exitCode
+                ]
+        , await "build an app made by init-local" buildInitLocalApp <| \run ->
+            concat
+                [ test "init-local succeeds" <| \_ ->
+                    Expect.equal 0 run.initLocal.exitCode
+                        |> Expect.onFail (run.initLocal.stdout ++ run.initLocal.stderr)
+                , test "exits successfully" <| \_ ->
+                    Expect.equal 0 run.build.exitCode
+                        |> Expect.onFail (run.build.stdout ++ run.build.stderr)
                 ]
         ]

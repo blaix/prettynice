@@ -38,13 +38,6 @@ tests { fsPerm, procPerm, platform, nodePath } =
         removeDir dir =
             FileSystem.remove fsPerm { recursive = True } dir
 
-        -- The CLI by its absolute path, so it can run in another directory.
-        findCli : Task x String
-        findCli =
-            FileSystem.currentWorkingDirectory fsPerm
-                |> Task.map
-                    (Path.appendPosixString "../bin/index.js" >> pathToString)
-
         buildIn : Path -> String -> Dict String String -> Task Never CliResult
         buildIn dir cliPath env =
             let
@@ -59,6 +52,9 @@ tests { fsPerm, procPerm, platform, nodePath } =
                     , env = env
                 }
                 [ "build" ]
+
+        findCli =
+            Helpers.findCli { fsPerm = fsPerm, platform = platform }
 
         -- Run build in a new, empty temp directory, then remove it.
         buildInEmptyDir : (Path -> Dict String String) -> Task FileSystem.Error CliResult

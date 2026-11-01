@@ -28,6 +28,13 @@ tests { fsPerm, procPerm, platform, nodePath } =
         runCli =
             Helpers.runCli procPerm
 
+        findCli =
+            Helpers.findCli { fsPerm = fsPerm, platform = platform }
+
+        repoRoot : Task FileSystem.Error Path
+        repoRoot =
+            FileSystem.realPath fsPerm (Path.fromPosixString "..")
+
         longFileName : String
         longFileName =
             "a-file-with-a-name-long-enough-to-push-init-errors-past-80-columns"
@@ -49,6 +56,14 @@ tests { fsPerm, procPerm, platform, nodePath } =
         pathToString : Path -> String
         pathToString =
             Helpers.pathToString platform
+
+        -- Where npm linked the initialized app's prettynice
+        findAppCliDir : Path -> Task x (Maybe Path)
+        findAppCliDir dir =
+            Path.appendPosixString "node_modules/prettynice" dir
+                |> FileSystem.realPath fsPerm
+                |> Task.map Just
+                |> Task.onError (\_ -> Task.succeed Nothing)
 
         -- Run prettynice init in given path with given env
         initIn : Path -> Dict String String -> Task Never CliResult
@@ -105,10 +120,6 @@ tests { fsPerm, procPerm, platform, nodePath } =
                     Dict.singleton "PATH" (pathToString dir)
                 )
 
-        repoRoot : Task FileSystem.Error Path
-        repoRoot =
-            FileSystem.realPath fsPerm (Path.fromPosixString "..")
-
         -- Run init-local in a new temp dir
         initLocal : Task FileSystem.Error
             { repo : Path
@@ -132,22 +143,55 @@ tests { fsPerm, procPerm, platform, nodePath } =
                         FileSystem.readFile fsPerm
                             (Path.appendPosixString "server/gren.json" dir)
                             |> Task.map (Bytes.toString >> Maybe.withDefault "")
-
-                    -- Where npm linked the app's prettynice, which is what
-                    -- `npx prettynice` runs.
-                    readCliPath =
-                        FileSystem.realPath fsPerm
-                            (Path.appendPosixString "node_modules/prettynice" dir)
-                            |> Task.map Just
-                            |> Task.onError (\_ -> Task.succeed Nothing)
                 in
                 Task.await (Task.mapError never doInitLocal) <| \result ->
                 Task.await readGrenJson <| \grenJson ->
-                Task.await readCliPath <| \cliPath ->
+                Task.await (findAppCliDir dir) <| \cliPath ->
                     Task.succeed
                         { repo = repo
                         , result = result
                         , grenJson = grenJson
+                        , cliPath = cliPath
+                        }
+
+        -- A checkout path with a space in it.
+        spacedCheckout : Task FileSystem.Error Path
+        spacedCheckout =
+            FileSystem.realPath fsPerm
+                (Path.fromPosixString "fixtures/prettynice with a space")
+
+        initLocalFromSpacedPath : Task FileSystem.Error
+            { checkout : Path
+            , result : CliResult
+            , cliPath : Maybe Path
+            }
+        initLocalFromSpacedPath =
+            Task.await spacedCheckout <| \checkout ->
+            Task.await findCli <| \cli ->
+            inTempDir <| \dir ->
+                let
+                    options =
+                        Helpers.defaultOptions procPerm
+
+                    inCheckout =
+                        ChildProcess.SetWorkingDirectory (pathToString checkout)
+
+                    -- The CLI cuts an argument at a space, so this passes the
+                    -- checkout as `.`, from inside it.
+                    doInitLocal =
+                        Helpers.runCliWith
+                            { options
+                                | nodePath = nodePath
+                                , cliPath = cli
+                                , workingDirectory = inCheckout
+                            }
+                            [ "init-local", ".", pathToString dir ]
+                in
+                Task.await (Task.mapError never doInitLocal) <| \result ->
+                Task.await (findAppCliDir dir) <| \cliPath ->
+                    Task.succeed
+                        { checkout = checkout
+                        , result = result
                         , cliPath = cliPath
                         }
     in
@@ -233,5 +277,14 @@ tests { fsPerm, procPerm, platform, nodePath } =
                 , test "points the app's prettynice cli at the local one" <| \_ ->
                     Maybe.map pathToString cliPath
                         |> Expect.equal (Just (pathToString repo))
+                ]
+        , await "run init-local from a path with spaces" initLocalFromSpacedPath <| \run ->
+            concat
+                [ test "exits successfully" <| \_ ->
+                    Expect.equal 0 run.result.exitCode
+                        |> Expect.onFail (run.result.stdout ++ run.result.stderr)
+                , test "points the app's prettynice cli at the local one" <| \_ ->
+                    Maybe.map pathToString run.cliPath
+                        |> Expect.equal (Just (pathToString run.checkout))
                 ]
         ]

@@ -50,12 +50,6 @@ run :
     -> Task RunError ChildProcess.SuccessfulRun
 run { fsPerm, procPerm, platform, workingDirectory } program args =
     let
-        runOptions =
-            { ChildProcess.defaultRunOptions
-                | shell = shellFor platform
-                , workingDirectory = SetWorkingDirectory workingDirectory
-            }
-
         findProgram =
             findOnPath { fsPerm = fsPerm, platform = platform } program
     in
@@ -64,8 +58,18 @@ run { fsPerm, procPerm, platform, workingDirectory } program args =
             Nothing ->
                 Task.fail (ProgramNotFound program)
 
-            Just _ ->
-                ChildProcess.run procPerm program args runOptions
+            Just programPath ->
+                let
+                    start =
+                        startWith platform programPath args
+
+                    runOptions =
+                        { ChildProcess.defaultRunOptions
+                            | shell = start.shell
+                            , workingDirectory = SetWorkingDirectory workingDirectory
+                        }
+                in
+                ChildProcess.run procPerm program start.args runOptions
                     |> Task.mapError RunFailed
 
 
@@ -210,20 +214,86 @@ toPath platform =
             Path.fromPosixString
 
 
-{-| What shell do we use to start a program?
+{-| What shell do we use to start a program, and with what arguments?
 
 Normally we want NoShell, so we can have direct insight into its failures
 for good error messages.
 
 But on Windows, programs installed through npm are `.cmd` scripts, which Node
 can only start through a shell. So there we fall back to the default shell, at
-the cost of slightly more confusing errors.
+the cost of slightly more confusing errors. The shell gets the program and its
+arguments as one command line, so each argument is quoted and escaped to reach
+the program as it was.
 -}
-shellFor : Node.Platform -> ChildProcess.Shell
-shellFor platform =
+startWith :
+    Node.Platform
+    -> Path
+    -> Array String
+    -> { shell : ChildProcess.Shell, args : Array String }
+startWith platform programPath args =
     when platform is
         Node.Win32 ->
-            ChildProcess.DefaultShell
+            let
+                -- A batch file passes its arguments through cmd.exe again.
+                batchFile =
+                    Array.member (String.toLower programPath.extension) [ "cmd", "bat" ]
+            in
+            { shell = ChildProcess.DefaultShell
+            , args = Array.map (escapeForCmdExe { batchFile = batchFile }) args
+            }
 
         _ ->
-            ChildProcess.NoShell
+            { shell = ChildProcess.NoShell
+            , args = args
+            }
+
+
+escapeForCmdExe : { batchFile : Bool } -> String -> String
+escapeForCmdExe { batchFile } arg =
+    let
+        escapeSpecialChars =
+            String.foldl
+                (\char soFar ->
+                    if String.contains (String.fromChar char) "()[]%!^\"`<>&|;, *?" then
+                        soFar ++ "^" ++ String.fromChar char
+
+                    else
+                        soFar ++ String.fromChar char
+                )
+                ""
+
+        escaped =
+            escapeSpecialChars (quoteArgument arg)
+    in
+    if batchFile then
+        escapeSpecialChars escaped
+
+    else
+        escaped
+
+
+quoteArgument : String -> String
+quoteArgument arg =
+    let
+        backslashesOf n =
+            String.repeat n "\\"
+
+        step char { quoted, backslashes } =
+            when char is
+                '\\' ->
+                    { quoted = quoted, backslashes = backslashes + 1 }
+
+                '"' ->
+                    { quoted = quoted ++ backslashesOf (backslashes * 2 + 1) ++ "\""
+                    , backslashes = 0
+                    }
+
+                _ ->
+                    { quoted = String.pushLast char (quoted ++ backslashesOf backslashes)
+                    , backslashes = 0
+                    }
+
+        end =
+            String.foldl step { quoted = "", backslashes = 0 } arg
+    in
+    "\"" ++ end.quoted ++ backslashesOf (end.backslashes * 2) ++ "\""

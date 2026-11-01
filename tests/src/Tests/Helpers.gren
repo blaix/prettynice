@@ -4,6 +4,7 @@ module Tests.Helpers exposing
     , defaultOptions
     , expectContains
     , expectNotContains
+    , findCli
     , pathToString
     , runCli
     , runCliWith
@@ -13,6 +14,7 @@ import Bytes
 import ChildProcess
 import Dict exposing (Dict)
 import Expect exposing (Expectation)
+import FileSystem
 import FileSystem.Path as Path exposing (Path)
 import Node
 import Task exposing (Task)
@@ -118,6 +120,19 @@ expectNotContains substr string =
 
     else
         Expect.pass
+
+
+{-| The CLI by its absolute path, so it can run in another directory.
+-}
+findCli :
+    { fsPerm : FileSystem.Permission
+    , platform : Node.Platform
+    }
+    -> Task x String
+findCli { fsPerm, platform } =
+    FileSystem.currentWorkingDirectory fsPerm
+        |> Task.map
+            (Path.appendPosixString "../bin/index.js" >> pathToString platform)
 
 
 pathToString : Node.Platform -> Path -> String

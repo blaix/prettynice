@@ -14,7 +14,7 @@
     ]
   },
   "dependencies": {
-    "gren-lang": "^0.6.3",
+    "gren-lang": "0.6.6",
     "prettynice": "^4.0.0"
   },
   "devDependencies": {

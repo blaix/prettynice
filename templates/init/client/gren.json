@@ -5,7 +5,7 @@
         "src",
         ".prettynice"
     ],
-    "gren-version": "0.6.3",
+    "gren-version": "0.6.6",
     "dependencies": {
         "direct": {
             "gren-lang/browser": "6.0.2",

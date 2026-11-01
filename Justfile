@@ -63,6 +63,10 @@ publish-cli-preflight:
 init-local TARGET:
     npx prettynice init-local ${PWD} {{ TARGET }}
 
+[doc("Regenerate the init template's package-lock.json")]
+lock-template:
+    node scripts/template_lock.js write
+
 header MSG:
     @echo -e "\n{{ green }}{{ MSG }}{{ nc }}"
 
@@ -102,6 +106,7 @@ lint:
     nixfmt --check flake.nix
     just --format --check --unstable
     gren-format --check {{ gren_files }}
+    node scripts/template_lock.js check
 
 [doc("Every check CI runs (in the nix sandbox)")]
 check:

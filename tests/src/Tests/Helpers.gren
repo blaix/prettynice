@@ -122,7 +122,7 @@ expectNotContains substr string =
         Expect.pass
 
 
-{-| The CLI by its absolute path, so it can run in another directory.
+{-| Absolute path of CLI as a string, so it can run in any directory.
 -}
 findCli :
     { fsPerm : FileSystem.Permission

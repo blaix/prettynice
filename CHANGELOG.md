@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-* Lots of minor fixes and improvements to the `prettynice` cli.
+* Lots of minor fixes and improvements to the `prettynice` cli, especially on windows.
 * Upgrade to gren 0.6 and associated packages
 
 ## 3.0.0 (2025-02-20)
